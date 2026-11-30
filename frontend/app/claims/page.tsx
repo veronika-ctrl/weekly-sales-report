@@ -262,7 +262,7 @@ export default function ClaimsPage() {
             <CardTitle className="text-base">Claim reasons</CardTitle>
             <CardDescription>
               One row per reason. Sent claims are orders. Total loss is landed cost, shipping, warehouse handling and discounts, in SEK.
-              The reason is Internal Comments. Customer PO number is used when Internal Comments is empty.
+              Lost order, missing item, and product claim, matched from Internal Comments (close wording counts). Customer PO number is used only when Internal Comments is empty. Anything else is Other / unspecified.
             </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto">

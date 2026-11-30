@@ -13,6 +13,7 @@ CSV report; a Qlik OOM on another page must not be required to open it.
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -61,7 +62,12 @@ _REASON_HEADERS = (
     "complaint type",
     "complaint",
 )
-_UNSPECIFIED = "Not specified in the Cin7 export"
+_REASON_LOST = "Lost order"
+_REASON_MISSING = "Missing item"
+_REASON_PRODUCT = "Product claim"
+_REASON_OTHER = "Other / unspecified"
+_CANONICAL_REASONS = (_REASON_LOST, _REASON_MISSING, _REASON_PRODUCT, _REASON_OTHER)
+_UNSPECIFIED = _REASON_OTHER
 
 
 def _bundled_dir() -> Path:
@@ -410,6 +416,29 @@ def _first_filled(group: pd.DataFrame, column: Optional[str]) -> str:
     return ""
 
 
+def _canonical_reason(text: str) -> str:
+    """Map free text onto lost order, missing item, or product claim.
+
+    Match is case-insensitive and allows plurals, hyphens, and the words in
+    either order. Anything else, including a blank, is other.
+    """
+    raw = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    if not raw:
+        return _REASON_OTHER
+    words = set(raw.split())
+
+    def has(word: str, plural: str) -> bool:
+        return word in words or plural in words
+
+    if has("lost", "lost") and has("order", "orders"):
+        return _REASON_LOST
+    if has("missing", "missing") and has("item", "items"):
+        return _REASON_MISSING
+    if has("product", "products") and has("claim", "claims"):
+        return _REASON_PRODUCT
+    return _REASON_OTHER
+
+
 def _reason_column(columns: Sequence[str]) -> Optional[str]:
     normalized = {str(column).strip().lower(): column for column in columns}
     for name in _REASON_HEADERS:
@@ -595,26 +624,25 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         if comment and po_number and comment != po_number:
             both_differ += 1
         if comment:
-            reason = comment
+            reason_raw = comment
             reason_source = "Internal Comments"
             from_comments += 1
         elif po_number:
-            reason = po_number
+            reason_raw = po_number
             reason_source = "Customer PO number"
             from_po += 1
         else:
-            reason = ""
+            reason_raw = ""
             if reason_col:
-                reason = _first_filled(group, reason_col)
-            if not reason:
+                reason_raw = _first_filled(group, reason_col)
+            if not reason_raw:
                 for _, row in group.iterrows():
-                    reason = _text(row.get("Order Tags")) or _text(row.get("Item Notes"))
-                    if reason:
+                    reason_raw = _text(row.get("Order Tags")) or _text(row.get("Item Notes"))
+                    if reason_raw:
                         break
-        if reason:
+        reason = _canonical_reason(reason_raw)
+        if reason_raw and reason != _REASON_OTHER:
             reason_specified = True
-        else:
-            reason = _UNSPECIFIED
         carrier = freight_name or "Unknown carrier"
         item_names = []
         cats = set()
@@ -657,6 +685,7 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "carrier": _text(first.get("Carrier")),
             "freight_method": carrier,
             "reason": reason,
+            "reason_raw": reason_raw,
             "reason_source": reason_source,
             "units": int(round(units)),
             "product_cost_sek": round(product, 2),
@@ -713,7 +742,8 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             for row in rows:
                 if row["label"] in loss_by_reason:
                     row["loss_sek"] = loss_by_reason[row["label"]]
-            rows.sort(key=lambda row: (-row["loss_sek"], -row["orders"], row["label"]))
+            order_index = {label: index for index, label in enumerate(_CANONICAL_REASONS)}
+            rows.sort(key=lambda row: (order_index.get(row["label"], 9), -row["loss_sek"], row["label"]))
         else:
             rows.sort(key=lambda row: (-row["product_cost_sek"], -row["orders"], row["label"]))
         return rows
