@@ -56,8 +56,10 @@ def test_bundled_claims_are_monthly_and_have_no_freight_or_discount():
     assert months["2026-09"]["units"] == 65
     assert months["2026-10"]["orders"] == 29
     assert months["2026-10"]["units"] == 50
-    assert payload["reasons"][0]["label"] == "Not specified in the Cin7 export"
+    assert payload["reasons"][0]["label"] == "Other / unspecified"
     assert payload["reasons"][0]["orders"] == 64
+    assert len(payload["reasons"]) == 1
+    assert payload["reasons"][0]["loss_sek"] == pytest.approx(totals["recorded_cost_sek"], abs=0.02)
     assert any("not Shopify" in note for note in payload["notes"])
     assert any("landed cost in SEK" in note for note in payload["notes"])
     assert any("2026 carrier price" in note for note in payload["notes"])
@@ -98,6 +100,41 @@ def test_bundled_claims_are_monthly_and_have_no_freight_or_discount():
     assert "@" not in blob
 
 
+def test_internal_comments_win_over_customer_po(tmp_path: Path):
+    folder = tmp_path / "claims"
+    folder.mkdir()
+    (folder / "orders.csv").write_text(
+        "Order Id,Order Ref,Created Date,Delivery Country,Currency Name,Carrier,Freight Description,"
+        "Freight Cost (Local Currency),Discount Total (Local Currency),Item Total Discount (Local Currency),"
+        "Item Name,Item Code,Item Qty,Internal Comments,Customer PO number\n"
+        "1,C-1,2 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Missing item,PO-KEEP\n"
+        "1,C-1,2 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Missing item,PO-OTHER\n"
+        "2,C-2,3 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,,lost orders\n"
+        "3,C-3,4 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Product claims,Damaged\n"
+        "4,C-4,5 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Damaged,Damaged\n",
+        encoding="utf-8",
+    )
+    payload = calculate_claims(tmp_path)
+    by_ref = {row["order_ref"]: row for row in payload["orders"]}
+    assert by_ref["C-1"]["reason"] == "Missing item"
+    assert by_ref["C-1"]["reason_source"] == "Internal Comments"
+    assert by_ref["C-2"]["reason"] == "Lost order"
+    assert by_ref["C-2"]["reason_source"] == "Customer PO number"
+    assert by_ref["C-3"]["reason"] == "Product claim"
+    assert by_ref["C-3"]["reason_source"] == "Internal Comments"
+    assert by_ref["C-4"]["reason"] == "Other / unspecified"
+    assert by_ref["C-4"]["reason_raw"] == "Damaged"
+    labels = {row["label"]: row for row in payload["reasons"]}
+    assert labels["Missing item"]["orders"] == 1
+    assert labels["Lost order"]["orders"] == 1
+    assert labels["Product claim"]["orders"] == 1
+    assert labels["Other / unspecified"]["orders"] == 65
+    assert labels["Missing item"]["loss_sek"] == pytest.approx(by_ref["C-1"]["loss_sek"])
+    joined = " ".join(payload["notes"])
+    assert "Internal Comments is the reason" in joined
+    assert "2 orders have different text" in joined
+
+
 def test_later_file_replaces_one_order_and_can_name_the_claim(tmp_path: Path):
     folder = tmp_path / "claims"
     folder.mkdir()
@@ -113,7 +150,8 @@ def test_later_file_replaces_one_order_and_can_name_the_claim(tmp_path: Path):
     )
     payload = calculate_claims(tmp_path)
     refs = {row["order_ref"]: row for row in payload["orders"]}
-    assert refs["CCLA78-432"]["reason"] == "Damaged"
+    assert refs["CCLA78-432"]["reason"] == "Other / unspecified"
+    assert refs["CCLA78-432"]["reason_raw"] == "Damaged"
     assert refs["CCLA78-432"]["freight_sek"] == pytest.approx(250)
     assert refs["CCLA78-432"]["discount_sek"] == pytest.approx(40)
     assert refs["CCLA78-432"]["product_cost_sek"] == pytest.approx(0)

@@ -13,6 +13,7 @@ CSV report; a Qlik OOM on another page must not be required to open it.
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -61,7 +62,12 @@ _REASON_HEADERS = (
     "complaint type",
     "complaint",
 )
-_UNSPECIFIED = "Not specified in the Cin7 export"
+_REASON_LOST = "Lost order"
+_REASON_MISSING = "Missing item"
+_REASON_PRODUCT = "Product claim"
+_REASON_OTHER = "Other / unspecified"
+_CANONICAL_REASONS = (_REASON_LOST, _REASON_MISSING, _REASON_PRODUCT, _REASON_OTHER)
+_UNSPECIFIED = _REASON_OTHER
 
 
 def _bundled_dir() -> Path:
@@ -392,13 +398,54 @@ def product_category(name: str) -> str:
     return "Other"
 
 
+def _named_column(columns: Sequence[str], names: Sequence[str]) -> Optional[str]:
+    normalized = {" ".join(str(column).strip().lower().split()): column for column in columns}
+    for name in names:
+        if name in normalized:
+            return str(normalized[name])
+    return None
+
+
+def _first_filled(group: pd.DataFrame, column: Optional[str]) -> str:
+    if not column or column not in group.columns:
+        return ""
+    for _, row in group.iterrows():
+        text = _text(row.get(column))
+        if text:
+            return text
+    return ""
+
+
+def _canonical_reason(text: str) -> str:
+    """Map free text onto lost order, missing item, or product claim.
+
+    Match is case-insensitive and allows plurals, hyphens, and the words in
+    either order. Anything else, including a blank, is other.
+    """
+    raw = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    if not raw:
+        return _REASON_OTHER
+    words = set(raw.split())
+
+    def has(word: str, plural: str) -> bool:
+        return word in words or plural in words
+
+    if has("lost", "lost") and has("order", "orders"):
+        return _REASON_LOST
+    if has("missing", "missing") and has("item", "items"):
+        return _REASON_MISSING
+    if has("product", "products") and has("claim", "claims"):
+        return _REASON_PRODUCT
+    return _REASON_OTHER
+
+
 def _reason_column(columns: Sequence[str]) -> Optional[str]:
     normalized = {str(column).strip().lower(): column for column in columns}
     for name in _REASON_HEADERS:
         if name in normalized:
             return str(normalized[name])
     for lowered, original in normalized.items():
-        if "claim type" in lowered or "claim reason" in lowered:
+        if "claim type" in lowered or "claim reason" in lowered or "reason" in lowered:
             return str(original)
     return None
 
@@ -447,14 +494,23 @@ def _bucket(label: str) -> Dict[str, Any]:
         "freight_sek": 0.0,
         "discount_sek": 0.0,
         "handling_sek": 0.0,
+        "surcharge_sek": 0.0,
     }
 
 
 def _finish(bucket: Dict[str, Any]) -> Dict[str, Any]:
     bucket["orders"] = int(bucket["orders"])
     bucket["units"] = int(round(bucket["units"]))
-    for key in ("product_cost_sek", "freight_sek", "discount_sek", "handling_sek"):
-        bucket[key] = round(float(bucket[key]), 2)
+    for key in ("product_cost_sek", "freight_sek", "discount_sek", "handling_sek", "surcharge_sek"):
+        bucket[key] = round(float(bucket.get(key, 0.0)), 2)
+    bucket["loss_sek"] = round(
+        bucket["product_cost_sek"]
+        + bucket["freight_sek"]
+        + bucket["discount_sek"]
+        + bucket["handling_sek"]
+        + bucket["surcharge_sek"],
+        2,
+    )
     return bucket
 
 
@@ -514,7 +570,16 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "warehouse_handling": _warehouse_handling_payload(),
         }
 
-    reason_col = _reason_column(list(lines.columns))
+    columns = list(lines.columns)
+    comment_col = _named_column(columns, ("internal comments", "internal comment"))
+    po_col = _named_column(
+        columns,
+        ("customer po number", "customer po no", "customer po no.", "customer po"),
+    )
+    reason_col = _reason_column(columns)
+    from_comments = 0
+    from_po = 0
+    both_differ = 0
     orders: List[Dict[str, Any]] = []
     months: Dict[str, Dict[str, Any]] = {}
     reasons: Dict[str, Dict[str, Any]] = {}
@@ -553,13 +618,31 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         surcharge = _num(first.get("Surcharge Total (Local Currency)"))
         rate_month = month_key if month_key != "unknown" else ""
         handling = round(WAREHOUSE_HANDLING_EUR * _eur_to_sek(rate_month), 2)
-        reason = _text(first.get(reason_col)) if reason_col else ""
-        if not reason:
-            reason = _text(first.get("Order Tags")) or _text(first.get("Item Notes"))
-        if reason:
-            reason_specified = True
+        comment = _first_filled(group, comment_col)
+        po_number = _first_filled(group, po_col)
+        reason_source = ""
+        if comment and po_number and comment != po_number:
+            both_differ += 1
+        if comment:
+            reason_raw = comment
+            reason_source = "Internal Comments"
+            from_comments += 1
+        elif po_number:
+            reason_raw = po_number
+            reason_source = "Customer PO number"
+            from_po += 1
         else:
-            reason = _UNSPECIFIED
+            reason_raw = ""
+            if reason_col:
+                reason_raw = _first_filled(group, reason_col)
+            if not reason_raw:
+                for _, row in group.iterrows():
+                    reason_raw = _text(row.get("Order Tags")) or _text(row.get("Item Notes"))
+                    if reason_raw:
+                        break
+        reason = _canonical_reason(reason_raw)
+        if reason_raw and reason != _REASON_OTHER:
+            reason_specified = True
         carrier = freight_name or "Unknown carrier"
         item_names = []
         cats = set()
@@ -602,6 +685,8 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "carrier": _text(first.get("Carrier")),
             "freight_method": carrier,
             "reason": reason,
+            "reason_raw": reason_raw,
+            "reason_source": reason_source,
             "units": int(round(units)),
             "product_cost_sek": round(product, 2),
             "freight_sek": round(freight, 2),
@@ -613,6 +698,14 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "handling_rate": _eur_to_sek(rate_month),
             "items": "; ".join(item_names),
         }
+        record["loss_sek"] = round(
+            record["product_cost_sek"]
+            + record["freight_sek"]
+            + record["discount_sek"]
+            + record["surcharge_sek"]
+            + record["handling_sek"],
+            2,
+        )
         orders.append(record)
 
         for store, key, label in (
@@ -630,6 +723,7 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             bucket["freight_sek"] += freight
             bucket["discount_sek"] += discount
             bucket["handling_sek"] += handling
+            bucket["surcharge_sek"] += surcharge
 
     orders.sort(key=lambda row: (row["created"], row["order_ref"]), reverse=True)
     month_rows = []
@@ -638,9 +732,20 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         row["key"] = key
         month_rows.append(row)
 
-    def ranked(store: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    loss_by_reason: Dict[str, float] = {}
+    for row in orders:
+        loss_by_reason[row["reason"]] = round(loss_by_reason.get(row["reason"], 0.0) + row["loss_sek"], 2)
+
+    def ranked(store: Dict[str, Dict[str, Any]], *, by_loss: bool = False) -> List[Dict[str, Any]]:
         rows = [_finish(bucket) for bucket in store.values()]
-        rows.sort(key=lambda row: (-row["product_cost_sek"], -row["orders"], row["label"]))
+        if by_loss:
+            for row in rows:
+                if row["label"] in loss_by_reason:
+                    row["loss_sek"] = loss_by_reason[row["label"]]
+            order_index = {label: index for index, label in enumerate(_CANONICAL_REASONS)}
+            rows.sort(key=lambda row: (order_index.get(row["label"], 9), -row["loss_sek"], row["label"]))
+        else:
+            rows.sort(key=lambda row: (-row["product_cost_sek"], -row["orders"], row["label"]))
         return rows
 
     product_cost = round(sum(row["product_cost_sek"] for row in orders), 2)
@@ -670,10 +775,20 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         zero_landed_lines,
         zero_codes,
     )]
-    if not reason_specified:
+    if comment_col or po_col:
         notes.append(
-            "This export has no claim reason. Product type, country and shipping method are shown instead. "
-            "Add a Claim Type column, or fill Order Tags, to split the claims by reason."
+            "Claim reason is Internal Comments. Customer PO number is used only when Internal Comments is empty. "
+            f"{from_comments} orders use Internal Comments and {from_po} use Customer PO number."
+        )
+        if both_differ:
+            notes.append(
+                f"{both_differ} orders have different text in Internal Comments and Customer PO number. "
+                "Internal Comments is the reason on those orders."
+            )
+    elif not reason_specified:
+        notes.append(
+            "This export has no claim reason. Internal Comments and Customer PO number are not in these files. "
+            "Product type, country and shipping method are shown instead."
         )
     priced_orders = sum(1 for row in orders if row.get("freight_rate"))
     missing_shipping = [
@@ -704,7 +819,7 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         "notes": notes,
         "totals": totals,
         "months": month_rows,
-        "reasons": ranked(reasons),
+        "reasons": ranked(reasons, by_loss=True),
         "categories": ranked(categories),
         "countries": ranked(countries),
         "carriers": ranked(carriers),
