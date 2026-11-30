@@ -398,7 +398,7 @@ def _reason_column(columns: Sequence[str]) -> Optional[str]:
         if name in normalized:
             return str(normalized[name])
     for lowered, original in normalized.items():
-        if "claim type" in lowered or "claim reason" in lowered:
+        if "claim type" in lowered or "claim reason" in lowered or "reason" in lowered:
             return str(original)
     return None
 
@@ -447,14 +447,23 @@ def _bucket(label: str) -> Dict[str, Any]:
         "freight_sek": 0.0,
         "discount_sek": 0.0,
         "handling_sek": 0.0,
+        "surcharge_sek": 0.0,
     }
 
 
 def _finish(bucket: Dict[str, Any]) -> Dict[str, Any]:
     bucket["orders"] = int(bucket["orders"])
     bucket["units"] = int(round(bucket["units"]))
-    for key in ("product_cost_sek", "freight_sek", "discount_sek", "handling_sek"):
-        bucket[key] = round(float(bucket[key]), 2)
+    for key in ("product_cost_sek", "freight_sek", "discount_sek", "handling_sek", "surcharge_sek"):
+        bucket[key] = round(float(bucket.get(key, 0.0)), 2)
+    bucket["loss_sek"] = round(
+        bucket["product_cost_sek"]
+        + bucket["freight_sek"]
+        + bucket["discount_sek"]
+        + bucket["handling_sek"]
+        + bucket["surcharge_sek"],
+        2,
+    )
     return bucket
 
 
@@ -553,9 +562,17 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         surcharge = _num(first.get("Surcharge Total (Local Currency)"))
         rate_month = month_key if month_key != "unknown" else ""
         handling = round(WAREHOUSE_HANDLING_EUR * _eur_to_sek(rate_month), 2)
-        reason = _text(first.get(reason_col)) if reason_col else ""
+        reason = ""
+        if reason_col:
+            for _, row in group.iterrows():
+                reason = _text(row.get(reason_col))
+                if reason:
+                    break
         if not reason:
-            reason = _text(first.get("Order Tags")) or _text(first.get("Item Notes"))
+            for _, row in group.iterrows():
+                reason = _text(row.get("Order Tags")) or _text(row.get("Item Notes"))
+                if reason:
+                    break
         if reason:
             reason_specified = True
         else:
@@ -613,6 +630,14 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "handling_rate": _eur_to_sek(rate_month),
             "items": "; ".join(item_names),
         }
+        record["loss_sek"] = round(
+            record["product_cost_sek"]
+            + record["freight_sek"]
+            + record["discount_sek"]
+            + record["surcharge_sek"]
+            + record["handling_sek"],
+            2,
+        )
         orders.append(record)
 
         for store, key, label in (
@@ -630,6 +655,7 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             bucket["freight_sek"] += freight
             bucket["discount_sek"] += discount
             bucket["handling_sek"] += handling
+            bucket["surcharge_sek"] += surcharge
 
     orders.sort(key=lambda row: (row["created"], row["order_ref"]), reverse=True)
     month_rows = []
@@ -638,9 +664,19 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         row["key"] = key
         month_rows.append(row)
 
-    def ranked(store: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    loss_by_reason: Dict[str, float] = {}
+    for row in orders:
+        loss_by_reason[row["reason"]] = round(loss_by_reason.get(row["reason"], 0.0) + row["loss_sek"], 2)
+
+    def ranked(store: Dict[str, Dict[str, Any]], *, by_loss: bool = False) -> List[Dict[str, Any]]:
         rows = [_finish(bucket) for bucket in store.values()]
-        rows.sort(key=lambda row: (-row["product_cost_sek"], -row["orders"], row["label"]))
+        if by_loss:
+            for row in rows:
+                if row["label"] in loss_by_reason:
+                    row["loss_sek"] = loss_by_reason[row["label"]]
+            rows.sort(key=lambda row: (-row["loss_sek"], -row["orders"], row["label"]))
+        else:
+            rows.sort(key=lambda row: (-row["product_cost_sek"], -row["orders"], row["label"]))
         return rows
 
     product_cost = round(sum(row["product_cost_sek"] for row in orders), 2)
@@ -704,7 +740,7 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         "notes": notes,
         "totals": totals,
         "months": month_rows,
-        "reasons": ranked(reasons),
+        "reasons": ranked(reasons, by_loss=True),
         "categories": ranked(categories),
         "countries": ranked(countries),
         "carriers": ranked(carriers),

@@ -256,17 +256,40 @@ export default function ClaimsPage() {
         </Card>
       ) : null}
 
-      {data?.months?.length ? (
-        <MoneyTable title="Claims by month" firstColumn="Month" rows={data.months} />
+      {data?.reasons?.length ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Claim reasons</CardTitle>
+            <CardDescription>
+              One row per reason. Sent claims are orders. Total loss is landed cost, shipping, warehouse handling and discounts, in SEK.
+              Taken from a claim reason or Claim Type column, otherwise Order Tags or Item Notes.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-muted-foreground border-b">
+                  <th className="py-2 pr-3">Reason</th>
+                  <th className="py-2 pr-3 text-right">Sent claims</th>
+                  <th className="py-2 text-right">Total loss</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.reasons.map((row) => (
+                  <tr key={row.key || row.label} className="border-b last:border-0">
+                    <td className="py-2 pr-3">{row.label}</td>
+                    <td className="py-2 pr-3 text-right">{count(row.orders)}</td>
+                    <td className="py-2 text-right">{sek(row.loss_sek)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
       ) : null}
 
-      {data?.reasons?.length ? (
-        <MoneyTable
-          title="Claim type"
-          description="Taken from a Claim Type column, or from Order Tags, when the export has one."
-          firstColumn="Type"
-          rows={data.reasons}
-        />
+      {data?.months?.length ? (
+        <MoneyTable title="Claims by month" firstColumn="Month" rows={data.months} />
       ) : null}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">

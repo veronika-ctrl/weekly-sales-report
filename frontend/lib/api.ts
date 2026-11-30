@@ -2688,6 +2688,7 @@ export interface ClaimsBucket {
   freight_sek: number
   discount_sek: number
   handling_sek?: number
+  loss_sek?: number
   key?: string
 }
 

@@ -58,6 +58,8 @@ def test_bundled_claims_are_monthly_and_have_no_freight_or_discount():
     assert months["2026-10"]["units"] == 50
     assert payload["reasons"][0]["label"] == "Not specified in the Cin7 export"
     assert payload["reasons"][0]["orders"] == 64
+    assert len(payload["reasons"]) == 1
+    assert payload["reasons"][0]["loss_sek"] == pytest.approx(totals["recorded_cost_sek"], abs=0.02)
     assert any("not Shopify" in note for note in payload["notes"])
     assert any("landed cost in SEK" in note for note in payload["notes"])
     assert any("2026 carrier price" in note for note in payload["notes"])
