@@ -100,6 +100,37 @@ def test_bundled_claims_are_monthly_and_have_no_freight_or_discount():
     assert "@" not in blob
 
 
+def test_internal_comments_win_over_customer_po(tmp_path: Path):
+    folder = tmp_path / "claims"
+    folder.mkdir()
+    (folder / "orders.csv").write_text(
+        "Order Id,Order Ref,Created Date,Delivery Country,Currency Name,Carrier,Freight Description,"
+        "Freight Cost (Local Currency),Discount Total (Local Currency),Item Total Discount (Local Currency),"
+        "Item Name,Item Code,Item Qty,Internal Comments,Customer PO number\n"
+        "1,C-1,2 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Missing item,PO-KEEP\n"
+        "1,C-1,2 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Missing item,PO-OTHER\n"
+        "2,C-2,3 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,,Wrong size\n"
+        "3,C-3,4 Nov 2026 9:00 am,Sweden,SEK,DHL,DHL home,10,0,0,SOCKS,CODE,1,Damaged,Damaged\n",
+        encoding="utf-8",
+    )
+    payload = calculate_claims(tmp_path)
+    by_ref = {row["order_ref"]: row for row in payload["orders"]}
+    assert by_ref["C-1"]["reason"] == "Missing item"
+    assert by_ref["C-1"]["reason_source"] == "Internal Comments"
+    assert by_ref["C-2"]["reason"] == "Wrong size"
+    assert by_ref["C-2"]["reason_source"] == "Customer PO number"
+    assert by_ref["C-3"]["reason"] == "Damaged"
+    assert by_ref["C-3"]["reason_source"] == "Internal Comments"
+    labels = {row["label"]: row for row in payload["reasons"]}
+    assert labels["Missing item"]["orders"] == 1
+    assert labels["Wrong size"]["orders"] == 1
+    assert labels["Damaged"]["orders"] == 1
+    assert labels["Missing item"]["loss_sek"] == pytest.approx(by_ref["C-1"]["loss_sek"])
+    joined = " ".join(payload["notes"])
+    assert "Internal Comments is the reason" in joined
+    assert "1 orders have different text" in joined
+
+
 def test_later_file_replaces_one_order_and_can_name_the_claim(tmp_path: Path):
     folder = tmp_path / "claims"
     folder.mkdir()

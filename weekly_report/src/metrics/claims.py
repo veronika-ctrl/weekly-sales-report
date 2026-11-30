@@ -392,6 +392,24 @@ def product_category(name: str) -> str:
     return "Other"
 
 
+def _named_column(columns: Sequence[str], names: Sequence[str]) -> Optional[str]:
+    normalized = {" ".join(str(column).strip().lower().split()): column for column in columns}
+    for name in names:
+        if name in normalized:
+            return str(normalized[name])
+    return None
+
+
+def _first_filled(group: pd.DataFrame, column: Optional[str]) -> str:
+    if not column or column not in group.columns:
+        return ""
+    for _, row in group.iterrows():
+        text = _text(row.get(column))
+        if text:
+            return text
+    return ""
+
+
 def _reason_column(columns: Sequence[str]) -> Optional[str]:
     normalized = {str(column).strip().lower(): column for column in columns}
     for name in _REASON_HEADERS:
@@ -523,7 +541,16 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "warehouse_handling": _warehouse_handling_payload(),
         }
 
-    reason_col = _reason_column(list(lines.columns))
+    columns = list(lines.columns)
+    comment_col = _named_column(columns, ("internal comments", "internal comment"))
+    po_col = _named_column(
+        columns,
+        ("customer po number", "customer po no", "customer po no.", "customer po"),
+    )
+    reason_col = _reason_column(columns)
+    from_comments = 0
+    from_po = 0
+    both_differ = 0
     orders: List[Dict[str, Any]] = []
     months: Dict[str, Dict[str, Any]] = {}
     reasons: Dict[str, Dict[str, Any]] = {}
@@ -562,17 +589,28 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         surcharge = _num(first.get("Surcharge Total (Local Currency)"))
         rate_month = month_key if month_key != "unknown" else ""
         handling = round(WAREHOUSE_HANDLING_EUR * _eur_to_sek(rate_month), 2)
-        reason = ""
-        if reason_col:
-            for _, row in group.iterrows():
-                reason = _text(row.get(reason_col))
-                if reason:
-                    break
-        if not reason:
-            for _, row in group.iterrows():
-                reason = _text(row.get("Order Tags")) or _text(row.get("Item Notes"))
-                if reason:
-                    break
+        comment = _first_filled(group, comment_col)
+        po_number = _first_filled(group, po_col)
+        reason_source = ""
+        if comment and po_number and comment != po_number:
+            both_differ += 1
+        if comment:
+            reason = comment
+            reason_source = "Internal Comments"
+            from_comments += 1
+        elif po_number:
+            reason = po_number
+            reason_source = "Customer PO number"
+            from_po += 1
+        else:
+            reason = ""
+            if reason_col:
+                reason = _first_filled(group, reason_col)
+            if not reason:
+                for _, row in group.iterrows():
+                    reason = _text(row.get("Order Tags")) or _text(row.get("Item Notes"))
+                    if reason:
+                        break
         if reason:
             reason_specified = True
         else:
@@ -619,6 +657,7 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
             "carrier": _text(first.get("Carrier")),
             "freight_method": carrier,
             "reason": reason,
+            "reason_source": reason_source,
             "units": int(round(units)),
             "product_cost_sek": round(product, 2),
             "freight_sek": round(freight, 2),
@@ -706,10 +745,20 @@ def calculate_claims(data_root: Path) -> Dict[str, Any]:
         zero_landed_lines,
         zero_codes,
     )]
-    if not reason_specified:
+    if comment_col or po_col:
         notes.append(
-            "This export has no claim reason. Product type, country and shipping method are shown instead. "
-            "Add a Claim Type column, or fill Order Tags, to split the claims by reason."
+            "Claim reason is Internal Comments. Customer PO number is used only when Internal Comments is empty. "
+            f"{from_comments} orders use Internal Comments and {from_po} use Customer PO number."
+        )
+        if both_differ:
+            notes.append(
+                f"{both_differ} orders have different text in Internal Comments and Customer PO number. "
+                "Internal Comments is the reason on those orders."
+            )
+    elif not reason_specified:
+        notes.append(
+            "This export has no claim reason. Internal Comments and Customer PO number are not in these files. "
+            "Product type, country and shipping method are shown instead."
         )
     priced_orders = sum(1 for row in orders if row.get("freight_rate"))
     missing_shipping = [
