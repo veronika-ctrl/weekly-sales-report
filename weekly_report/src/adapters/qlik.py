@@ -20,6 +20,12 @@ from weekly_report.src.transform.uk_vat_adjustment import (
     adjustment_cache_token,
     is_order_id_header,
 )
+from weekly_report.src.transform.pos_retail import (
+    load_pos_order_numbers,
+    pos_aware_keep_row,
+    pos_cache_token,
+    reclassify_pos_orders,
+)
 
 # One Qlik workbook in memory at a time. Render is 2GB. A second read while
 # the first frame is still alive restarts the instance, and the browser then
@@ -126,7 +132,7 @@ def load_data(raw_data_path: Path) -> pd.DataFrame:
     """Load Qlik data from CSV/Excel files."""
     with _qlik_read_lock:
         frame = load_csv_files(_resolve_qlik_dir(raw_data_path), "qlik")
-        return adjust_qlik(frame)
+        return reclassify_pos_orders(adjust_qlik(frame))
 
 
 def _read_varint(buf: bytes, index: int) -> Tuple[int, int]:
@@ -657,6 +663,12 @@ def load_qlik_columns(
         # Order id and country are required to match affected orders. Callers that
         # only sum revenue still receive adjusted money; the extra keys are dropped.
         read_columns = list(dict.fromkeys([*columns, *QLIK_MATCH_COLUMNS]))
+    pos_ids = load_pos_order_numbers()
+    if pos_ids:
+        # London POS orders are relabelled Retail before any online-only row filter,
+        # so Markets / Audience do not keep them while streaming.
+        read_columns = list(dict.fromkeys([*read_columns, "Order No", "Sales Channel", "Country"]))
+        keep_row = pos_aware_keep_row(keep_row, pos_ids)
     with _qlik_read_lock:
         raw_data_cache.clear()
         gc.collect()
@@ -680,7 +692,7 @@ def load_qlik_columns(
                 for path in files
             ]
             frame = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
-        frame = adjust_qlik(_attach_iso_week(frame))
+        frame = reclassify_pos_orders(adjust_qlik(_attach_iso_week(frame)))
         return _drop_match_columns(frame, columns)
 
 
@@ -724,6 +736,7 @@ def qlik_source_signature(raw_data_path: Path) -> str:
         stat = path.stat()
         parts.append(f"{path.name}:{stat.st_size}:{getattr(stat, 'st_mtime_ns', int(stat.st_mtime * 1e9))}")
     parts.append(adjustment_cache_token())
+    parts.append(pos_cache_token())
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:20]
 
 

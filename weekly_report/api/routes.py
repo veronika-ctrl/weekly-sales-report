@@ -4410,7 +4410,7 @@ async def upload_file(
         
         # Validate file_type
         allowed_types = [
-            "qlik", "dema_spend", "dema_gm2", "shopify", "discounts", "discount_types", "claims",
+            "qlik", "dema_spend", "dema_gm2", "shopify", "discounts", "discount_types", "claims", "pos_orders",
             FULL_PRICE_EXCL_EXCHANGES_TYPE, "budget",
             *AMER_ALL_FILE_TYPES,
             RETENTION_CUSTOMERS_TYPE,
@@ -4424,7 +4424,7 @@ async def upload_file(
         file_extension = Path(file.filename).suffix.lower()
         if file_type == "qlik" and file_extension not in ['.xlsx', '.csv']:
             raise HTTPException(status_code=400, detail="Qlik file must be .xlsx or .csv")
-        csv_types = ["dema_spend", "dema_gm2", "shopify", "discounts", "discount_types", "claims", FULL_PRICE_EXCL_EXCHANGES_TYPE, "budget", *AMER_ALL_FILE_TYPES, RETENTION_CUSTOMERS_TYPE, *CAC_PAYBACK_FILE_TYPES, KLAVIYO_EMAIL_TYPE]
+        csv_types = ["dema_spend", "dema_gm2", "shopify", "discounts", "discount_types", "claims", "pos_orders", FULL_PRICE_EXCL_EXCHANGES_TYPE, "budget", *AMER_ALL_FILE_TYPES, RETENTION_CUSTOMERS_TYPE, *CAC_PAYBACK_FILE_TYPES, KLAVIYO_EMAIL_TYPE]
         if file_type in csv_types and file_extension != '.csv':
             raise HTTPException(status_code=400, detail=f"{file_type} file must be .csv")
 
@@ -4446,6 +4446,8 @@ async def upload_file(
             target_dir = Path(config.data_root) / "discount_types"
         elif file_type == "claims":
             target_dir = Path(config.data_root) / "claims"
+        elif file_type == "pos_orders":
+            target_dir = Path(config.data_root) / "pos_orders"
         else:
             target_dir = config.raw_data_path / file_type
         if file_type in {"qlik", "dema_spend", "dema_gm2", "shopify"}:
@@ -4473,7 +4475,7 @@ async def upload_file(
                     target_path = dest
                 file_type = "discount_types"
                 logger.info(f"Stored discount-code CSV in {target_path}")
-            elif file_type != "claims":
+            elif file_type not in {"claims", "pos_orders"}:
                 from weekly_report.src.metrics.claims import is_claims_csv
 
                 if is_claims_csv(target_path):
@@ -4811,11 +4813,13 @@ async def get_file_metadata(week: str = Query(...)):
         
         metadata = {}
         file_hashes = []
-        for file_type in ["qlik", "dema_spend", "dema_gm2", "shopify", "discounts", "discount_types", "claims", FULL_PRICE_EXCL_EXCHANGES_TYPE, "budget", *AMER_ALL_FILE_TYPES, RETENTION_CUSTOMERS_TYPE, *CAC_PAYBACK_FILE_TYPES, KLAVIYO_EMAIL_TYPE]:
+        for file_type in ["qlik", "dema_spend", "dema_gm2", "shopify", "discounts", "discount_types", "claims", "pos_orders", FULL_PRICE_EXCL_EXCHANGES_TYPE, "budget", *AMER_ALL_FILE_TYPES, RETENTION_CUSTOMERS_TYPE, *CAC_PAYBACK_FILE_TYPES, KLAVIYO_EMAIL_TYPE]:
             if file_type == "discount_types":
                 type_path = Path(config.data_root) / "discount_types"
             elif file_type == "claims":
                 type_path = Path(config.data_root) / "claims"
+            elif file_type == "pos_orders":
+                type_path = Path(config.data_root) / "pos_orders"
             else:
                 type_path = raw_path / file_type
             files = list_slot_files(type_path)

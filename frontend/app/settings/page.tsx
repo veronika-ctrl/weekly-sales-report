@@ -436,6 +436,14 @@ export default function Settings() {
       skipCountry: true,
       hint: 'Upload the Cin7 orders export for CDLP CLAIMS, for example OrdersExport-5-10-2026.csv. Orders are added onto the report. An order that is already there is replaced. Names and addresses are not shown.',
     },
+    {
+      type: 'pos_orders',
+      label: 'London store orders — Shopify POS',
+      formats: '.csv',
+      accumulate: true,
+      skipCountry: true,
+      hint: 'Upload the Shopify orders export filtered to the Point of Sale channel, for example London_POS_orders_W51.csv. Files add up, so upload each new week. These orders are moved out of Online in the Qlik data and shown under Retail. Any file with an order number column (Name or Order) works.',
+    },
     { type: 'budget', label: 'Budget Data', formats: '.csv' },
   ]
 

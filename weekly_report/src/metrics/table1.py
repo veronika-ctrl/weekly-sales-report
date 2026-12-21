@@ -234,9 +234,15 @@ def calculate_table1_metrics(
         if 'New/Returning Customer' in qlik_filtered.columns
         else pd.Series(pd.NA, index=qlik_filtered.index, dtype=object)
     )
-    returning_customers = qlik_filtered.loc[_cust_seg.eq('returning'), 'Customer E-mail'].nunique()
+    # Online customers only: London POS orders are Retail after load.
+    _online_rows = (
+        qlik_filtered['Sales Channel'].astype(str).str.strip().eq('Online')
+        if 'Sales Channel' in qlik_filtered.columns
+        else pd.Series(True, index=qlik_filtered.index)
+    )
+    returning_customers = qlik_filtered.loc[_online_rows & _cust_seg.eq('returning'), 'Customer E-mail'].nunique()
     metrics['returning_customers'] = int(returning_customers)
-    new_customers = qlik_filtered.loc[_cust_seg.eq('new'), 'Customer E-mail'].nunique()
+    new_customers = qlik_filtered.loc[_online_rows & _cust_seg.eq('new'), 'Customer E-mail'].nunique()
     metrics['new_customers'] = int(new_customers)
 
     # Segment net sales = SUM(Net Revenue WHERE Sales Channel = 'Online' AND New/Returning Customer)
@@ -628,9 +634,14 @@ def calculate_table1_metrics_for_date_range(
         if 'New/Returning Customer' in qlik_df.columns
         else pd.Series(pd.NA, index=qlik_df.index, dtype=object)
     )
-    returning_customers = qlik_df.loc[_cust_seg_dr.eq('returning'), 'Customer E-mail'].nunique()
+    _online_rows_dr = (
+        qlik_df['Sales Channel'].astype(str).str.strip().eq('Online')
+        if 'Sales Channel' in qlik_df.columns
+        else pd.Series(True, index=qlik_df.index)
+    )
+    returning_customers = qlik_df.loc[_online_rows_dr & _cust_seg_dr.eq('returning'), 'Customer E-mail'].nunique()
     metrics['returning_customers'] = int(returning_customers)
-    new_customers = qlik_df.loc[_cust_seg_dr.eq('new'), 'Customer E-mail'].nunique()
+    new_customers = qlik_df.loc[_online_rows_dr & _cust_seg_dr.eq('new'), 'Customer E-mail'].nunique()
     metrics['new_customers'] = int(new_customers)
 
     new_customers_net_sales, returning_customers_net_sales = _online_segment_net_revenue(

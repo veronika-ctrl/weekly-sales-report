@@ -27,6 +27,12 @@ def get_file_hashes_for_week(week: str, data_root: Path) -> Dict[str, str]:
         reporting_week_uses_adjustment,
     )
 
+    from weekly_report.src.transform.pos_retail import pos_cache_token
+
+    pos_token = pos_cache_token(data_root)
+    if not pos_token.endswith(":none"):
+        # London POS orders move Qlik rows from Online to Retail; stored metrics must refresh.
+        out["__pos_retail__"] = pos_token
     if reporting_week_uses_adjustment(week):
         # File bytes are unchanged, but stored metrics for this week include the
         # VAT window (or compare with it next year) and must be recomputed.
